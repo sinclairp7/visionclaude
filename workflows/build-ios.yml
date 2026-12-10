@@ -1,0 +1,71 @@
+name: Build unsigned iOS app
+
+# Run manually from the Actions tab: "Run workflow".
+on:
+  workflow_dispatch:
+    inputs:
+      bundle_id:
+        description: "Bundle ID (leave default for the first test build)"
+        default: "com.claudevision.app"
+        required: true
+      team_id:
+        description: "Your Apple Team ID (10 chars, from SideStore/Sideloadly). Blank for first build."
+        default: ""
+        required: false
+      meta_app_id:
+        description: "Your Meta App ID from wearables.developer.meta.com (blank = keep repo default)"
+        default: ""
+        required: false
+      meta_client_token:
+        description: "Your Meta Client Token, format AR|appid|token (blank = keep repo default)"
+        default: ""
+        required: false
+
+jobs:
+  build:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Fill in Meta / Apple IDs
+        working-directory: ClaudeVision/ios
+        run: |
+          PLIST=ClaudeVision/Info.plist
+          if [ -n "${{ inputs.meta_app_id }}" ]; then
+            /usr/libexec/PlistBuddy -c "Set :MWDAT:MetaAppID ${{ inputs.meta_app_id }}" "$PLIST"
+          fi
+          if [ -n "${{ inputs.meta_client_token }}" ]; then
+            /usr/libexec/PlistBuddy -c "Set :MWDAT:ClientToken ${{ inputs.meta_client_token }}" "$PLIST"
+          fi
+
+      - name: Build (no code signing)
+        working-directory: ClaudeVision/ios
+        run: |
+          xcodebuild \
+            -project ClaudeVision.xcodeproj \
+            -scheme ClaudeVision \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            PRODUCT_BUNDLE_IDENTIFIER="${{ inputs.bundle_id }}" \
+            DEVELOPMENT_TEAM="${{ inputs.team_id }}" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package .ipa
+        working-directory: ClaudeVision/ios
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/ClaudeVision.app Payload/
+          zip -qry VisionClaude.ipa Payload
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VisionClaude-ipa
+          path: ClaudeVision/ios/VisionClaude.ipa
