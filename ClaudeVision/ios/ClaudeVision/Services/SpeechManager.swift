@@ -146,6 +146,12 @@ class SpeechManager: NSObject, ObservableObject {
     private var pauseThreshold: TimeInterval = 1.5
     var onSpeechPause: ((String) -> Void)?
     var onSpeechFinished: (() -> Void)?
+    /// Called when recognition stops on its own (error, timeout, audio route change)
+    var onRecognitionStopped: (() -> Void)?
+
+    // Apple voice settings
+    private var appleVoiceIdentifier: String = ""
+    private var appleSpeechRate: Float = AVSpeechUtteranceDefaultSpeechRate
 
     override init() {
         super.init()
@@ -236,7 +242,10 @@ class SpeechManager: NSObject, ObservableObject {
                     self.resetSilenceTimer()
                     if result.isFinal { self.handleFinalResult() }
                 }
-                if error != nil { self.stopListening() }
+                if error != nil, self.isListening {
+                    self.stopListening()
+                    self.onRecognitionStopped?()
+                }
             }
         }
 
@@ -346,15 +355,37 @@ class SpeechManager: NSObject, ObservableObject {
         }
     }
 
+    /// Choose the Apple voice ("" = best available US English voice) and speaking rate.
+    func setAppleVoice(identifier: String, rate: Double) {
+        appleVoiceIdentifier = identifier
+        appleSpeechRate = Float(min(max(rate, Double(AVSpeechUtteranceMinimumSpeechRate)),
+                                    Double(AVSpeechUtteranceMaximumSpeechRate)))
+    }
+
+    /// English voices installed on this iPhone, best quality first.
+    /// More voices: iOS Settings > Accessibility > Spoken Content > Voices.
+    nonisolated static func availableAppleVoices() -> [AVSpeechSynthesisVoice] {
+        AVSpeechSynthesisVoice.speechVoices()
+            .filter { $0.language.hasPrefix("en") }
+            .sorted {
+                if $0.quality.rawValue != $1.quality.rawValue { return $0.quality.rawValue > $1.quality.rawValue }
+                if $0.language != $1.language { return $0.language < $1.language }
+                return $0.name < $1.name
+            }
+    }
+
     private func speakWithApple(_ text: String) {
         let utterance = AVSpeechUtterance(string: text)
-        utterance.voice = AVSpeechSynthesisVoice(language: "en-US")
-        utterance.rate = AVSpeechUtteranceDefaultSpeechRate
+        utterance.rate = appleSpeechRate
 
-        if let premiumVoice = AVSpeechSynthesisVoice.speechVoices().first(where: {
-            $0.language == "en-US" && $0.quality == .enhanced
-        }) {
-            utterance.voice = premiumVoice
+        if !appleVoiceIdentifier.isEmpty, let chosen = AVSpeechSynthesisVoice(identifier: appleVoiceIdentifier) {
+            utterance.voice = chosen
+        } else if let best = AVSpeechSynthesisVoice.speechVoices()
+                    .filter({ $0.language == "en-US" })
+                    .max(by: { $0.quality.rawValue < $1.quality.rawValue }) {
+            utterance.voice = best
+        } else {
+            utterance.voice = AVSpeechSynthesisVoice(language: "en-US")
         }
 
         appleSynthesizer.speak(utterance)

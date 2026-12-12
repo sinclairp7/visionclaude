@@ -10,6 +10,43 @@ struct ClaudeConfig: Codable {
     var elevenLabsVoiceId: String = "21m00Tcm4TlvDq8ikWAM" // Rachel (default)
     var channelToken: String = ""
 
+    // Assistant behaviour
+    var wakeWordEnabled: Bool = true          // only respond to sentences starting with "Jawvis"
+    var autoSleepMinutes: Int = 2             // pause the camera after this many idle minutes (0 = never)
+    var thinkingEnabled: Bool = false         // ask the model to "think harder" (slower)
+
+    // Apple voice
+    var appleVoiceIdentifier: String = ""     // "" = best available US English voice
+    var speechRate: Double = 0.5              // 0.3 (slow) ... 0.6 (fast)
+
+    init() {}
+
+    // Tolerant decoding: settings saved by older versions (without the newer keys)
+    // still load instead of resetting everything to defaults.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = ClaudeConfig()
+        gatewayHost = try c.decodeIfPresent(String.self, forKey: .gatewayHost) ?? d.gatewayHost
+        gatewayPort = try c.decodeIfPresent(Int.self, forKey: .gatewayPort) ?? d.gatewayPort
+        videoFrameInterval = try c.decodeIfPresent(TimeInterval.self, forKey: .videoFrameInterval) ?? d.videoFrameInterval
+        videoJPEGQuality = try c.decodeIfPresent(Double.self, forKey: .videoJPEGQuality) ?? d.videoJPEGQuality
+        speechPauseThreshold = try c.decodeIfPresent(TimeInterval.self, forKey: .speechPauseThreshold) ?? d.speechPauseThreshold
+        elevenLabsAPIKey = try c.decodeIfPresent(String.self, forKey: .elevenLabsAPIKey) ?? d.elevenLabsAPIKey
+        elevenLabsVoiceId = try c.decodeIfPresent(String.self, forKey: .elevenLabsVoiceId) ?? d.elevenLabsVoiceId
+        channelToken = try c.decodeIfPresent(String.self, forKey: .channelToken) ?? d.channelToken
+        wakeWordEnabled = try c.decodeIfPresent(Bool.self, forKey: .wakeWordEnabled) ?? d.wakeWordEnabled
+        autoSleepMinutes = try c.decodeIfPresent(Int.self, forKey: .autoSleepMinutes) ?? d.autoSleepMinutes
+        thinkingEnabled = try c.decodeIfPresent(Bool.self, forKey: .thinkingEnabled) ?? d.thinkingEnabled
+        appleVoiceIdentifier = try c.decodeIfPresent(String.self, forKey: .appleVoiceIdentifier) ?? d.appleVoiceIdentifier
+        speechRate = try c.decodeIfPresent(Double.self, forKey: .speechRate) ?? d.speechRate
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case gatewayHost, gatewayPort, videoFrameInterval, videoJPEGQuality, speechPauseThreshold
+        case elevenLabsAPIKey, elevenLabsVoiceId, channelToken
+        case wakeWordEnabled, autoSleepMinutes, thinkingEnabled, appleVoiceIdentifier, speechRate
+    }
+
     var baseURL: URL {
         URL(string: "http://\(gatewayHost):\(gatewayPort)")!
     }

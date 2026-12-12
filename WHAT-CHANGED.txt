@@ -1,0 +1,28 @@
+VisionClaude update - every file changed from the original repo
+================================================================
+Upload: on GitHub, open your fork > Add file > Upload files, then drag the
+"ClaudeVision" folder AND ".gitignore" from this folder onto the page.
+GitHub keeps the folder paths and replaces the old files. Commit.
+
+iPhone app (needs a rebuild: Run workflow, Team ID B2SPZ2F3BX, Meta App ID 0)
+  ClaudeVision/ios/project.yml                         Meta SDK 1.1.1
+  ClaudeVision/ios/ClaudeVision.xcodeproj/project.pbxproj   Meta SDK 1.1.1
+  .../Services/RayBanManager.swift     glasses camera for Meta SDK 1.1 (streaming fix)
+  .../Services/ClaudeBridge.swift      Windows gateway support, password, thinking flag
+  .../Services/SpeechManager.swift     voice picker, speaking rate, mic auto-restart
+  .../ViewModels/SessionViewModel.swift  gateway connect, "Jawvis" wake word,
+                                         sleep / wake, thinking on/off, auto-sleep
+  .../Models/ClaudeConfig.swift        new settings (kept your old settings when loading)
+  .../Models/ChatModels.swift          thinking flag
+  .../Views/SettingsView.swift         new "Jawvis" and "Apple Voice" sections
+
+PC server (no rebuild of the app needed; re-download/replace on the PC, then
+npm run build and npm start)
+  ClaudeVision/server/src/history.ts         NEW: daily conversation log in server/history
+  ClaudeVision/server/src/routes/chat.ts     logging + thinking flag
+  ClaudeVision/server/src/index.ts           shows where history is saved
+  ClaudeVision/server/src/claude-client.ts   thinking on/off, empty-answer fallback
+  ClaudeVision/server/src/types.ts           thinking flag
+  ClaudeVision/server/.env.example           documents the new options
+
+Also: .gitignore (keeps the history folder out of GitHub)

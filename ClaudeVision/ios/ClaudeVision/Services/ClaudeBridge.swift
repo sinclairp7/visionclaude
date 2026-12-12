@@ -208,14 +208,17 @@ class ClaudeBridge: NSObject, ObservableObject, URLSessionWebSocketDelegate {
 
     // MARK: - Gateway Mode (REST fallback)
 
-    func chatREST(text: String, images: [Data] = []) async throws -> ChatResponse {
+    func chatREST(text: String, images: [Data] = [], think: Bool? = nil) async throws -> ChatResponse {
         let base64Images = images.map { $0.base64EncodedString() }
-        let request = ChatRequest(text: text, images: base64Images, conversation_id: conversationId)
+        let request = ChatRequest(text: text, images: base64Images, conversation_id: conversationId, think: think)
 
         var urlRequest = URLRequest(url: config.chatURL)
         urlRequest.httpMethod = "POST"
         urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        urlRequest.timeoutInterval = 60
+        if !config.channelToken.isEmpty {
+            urlRequest.setValue(config.channelToken, forHTTPHeaderField: "X-Gateway-Key")
+        }
+        urlRequest.timeoutInterval = (think == true) ? 180 : 90
         urlRequest.httpBody = try JSONEncoder().encode(request)
 
         let (data, response) = try await URLSession.shared.data(for: urlRequest)

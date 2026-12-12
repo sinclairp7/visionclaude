@@ -32,8 +32,13 @@ export class ClaudeClient {
   async chat(
     history: MessageParam[],
     text: string,
-    images?: string[]
+    images?: string[],
+    think?: boolean
   ): Promise<{ responseText: string; toolCalls: ToolCallResult[] }> {
+    // Thinking: the app's setting wins; otherwise THINKING=on/off in .env (default off).
+    // Off = faster spoken replies, and small local models can loop while "thinking".
+    const thinkingOn = think ?? (process.env.THINKING || "off").toLowerCase() === "on";
+    const thinkingBudget = 4096;
     // Build the user message content
     const content: Anthropic.ContentBlockParam[] = [];
 
@@ -70,10 +75,13 @@ export class ClaudeClient {
     for (let iteration = 0; iteration < MAX_TOOL_ITERATIONS; iteration++) {
       const response = await this.anthropic.messages.create({
         model: this.config.model,
-        max_tokens: this.config.maxTokens,
+        max_tokens: thinkingOn ? this.config.maxTokens + thinkingBudget : this.config.maxTokens,
         system: this.config.systemPrompt,
         messages: currentMessages,
         ...(tools.length > 0 ? { tools } : {}),
+        thinking: thinkingOn
+          ? { type: "enabled" as const, budget_tokens: thinkingBudget }
+          : { type: "disabled" as const },
       });
 
       // Check if response contains tool use
@@ -87,7 +95,13 @@ export class ClaudeClient {
           .filter((block) => block.type === "text")
           .map((block) => (block as Anthropic.TextBlock).text);
 
-        const responseText = textBlocks.join("\n");
+        let responseText = textBlocks.join("\n");
+        if (!responseText.trim()) {
+          // e.g. the model used its whole budget "thinking" and never answered
+          responseText = thinkingOn
+            ? "Sorry, I thought too long and ran out of room before answering. Try again, or say Jawvis, disable thinking."
+            : "Sorry, I didn't get an answer that time. Please try again.";
+        }
 
         // Return the messages to append to history (user + assistant)
         return { responseText, toolCalls: allToolCalls };

@@ -6,6 +6,7 @@ export interface ChatRequest {
   text: string;
   images?: string[]; // base64 JPEG strings
   conversation_id?: string;
+  think?: boolean; // app's "Jawvis, enable thinking" setting
 }
 
 export interface ToolCallResult {

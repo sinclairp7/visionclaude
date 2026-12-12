@@ -3,6 +3,7 @@ import type { ClaudeClient } from "../claude-client.js";
 import type { ConversationStore } from "../conversation.js";
 import type { RequestQueue } from "../middleware.js";
 import type { ChatRequest, ChatResponse } from "../types.js";
+import { logExchange } from "../history.js";
 
 export function createChatRouter(
   claudeClient: ClaudeClient,
@@ -24,7 +25,7 @@ export function createChatRouter(
 
       // Queue the API call to prevent concurrent races
       const chatFn = () =>
-        claudeClient.chat(messages, body.text || "", body.images);
+        claudeClient.chat(messages, body.text || "", body.images, body.think);
 
       const { responseText, toolCalls } = requestQueue
         ? await requestQueue.enqueue(chatFn)
@@ -57,6 +58,9 @@ export function createChatRouter(
       };
 
       res.json(response);
+
+      // Save to the readable history log (after replying, so it adds no delay)
+      void logExchange(id, body.text || "", responseText, body.images, body.think === true);
     } catch (err) {
       console.error("[Chat] Error:", err);
       const message = err instanceof Error ? err.message : "Internal error";

@@ -12,6 +12,7 @@ import { createHealthRouter } from "./routes/health.js";
 import { createConfigRouter } from "./routes/config.js";
 import { createToolsRouter } from "./routes/tools.js";
 import type { ServerConfig } from "./types.js";
+import { historyInfo } from "./history.js";
 
 const PORT = parseInt(process.env.PORT || "18790", 10);
 
@@ -109,6 +110,7 @@ async function main() {
     const mcpServers = mcpManager.getServerNames();
     const toolCount = mcpManager.getToolsForClaude().length;
     showServerInfo(PORT, mcpServers.length, toolCount, skillLoader.count);
+    console.log(c.dim(`   History log: ${historyInfo()}`));
   });
 
   // ── Graceful shutdown ──

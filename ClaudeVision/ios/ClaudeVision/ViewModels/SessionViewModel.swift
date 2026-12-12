@@ -20,6 +20,11 @@ class SessionViewModel: ObservableObject {
     @Published var isProcessing: Bool = false
     @Published var connectionMode: ClaudeBridge.ConnectionMode = .channel
 
+    // Wake word / sleep
+    @Published var isAsleep: Bool = false
+    private var awaitingRequest = false          // said just "Jawvis" -> next sentence needs no wake word
+    private var autoSleepTask: Task<Void, Never>?
+
     @Published var config: ClaudeConfig {
         didSet {
             bridge.updateConfig(config)
@@ -29,6 +34,8 @@ class SessionViewModel: ObservableObject {
             )
             speechManager.setVoice(config.elevenLabsVoiceId)
             speechManager.setPauseThreshold(config.speechPauseThreshold)
+            speechManager.setAppleVoice(identifier: config.appleVoiceIdentifier, rate: config.speechRate)
+            if oldValue.autoSleepMinutes != config.autoSleepMinutes { scheduleAutoSleep() }
             config.save()
         }
     }
@@ -126,6 +133,15 @@ class SessionViewModel: ObservableObject {
                     self.errorMessage = nil
                     try? AudioSessionManager.shared.configureForVoiceChat()
                     self.startActiveFrameSource()
+                    self.isAsleep = false
+                    self.scheduleAutoSleep()
+                    // With the wake word on, start listening right away (hands-free)
+                    if self.config.wakeWordEnabled {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+                            guard let self, self.isConnected, !self.speechManager.isListening else { return }
+                            self.startListening()
+                        }
+                    }
                 }
             }
         }
@@ -190,7 +206,17 @@ class SessionViewModel: ObservableObject {
     func connect() async {
         errorMessage = nil
 
-        // Try channel mode first (WebSocket -> Claude Code session)
+        // If the server is the standalone gateway (e.g. on Windows), use REST mode
+        if let health = try? await bridge.checkHealth(),
+           health.status == "ok", health.mode != "channel", health.uptime != nil {
+            print("[Session] Gateway server detected — using REST mode")
+            bridge.mode = .gateway
+            bridge.isConnected = true
+            bridge.onStatus?("connected")   // same setup as a channel connect: audio, camera/glasses, idle state
+            return
+        }
+
+        // Otherwise channel mode (WebSocket -> Claude Code session)
         bridge.mode = .channel
         bridge.connectWebSocket()
 
@@ -206,6 +232,9 @@ class SessionViewModel: ObservableObject {
     }
 
     func disconnect() {
+        autoSleepTask?.cancel()
+        isAsleep = false
+        awaitingRequest = false
         speechManager.stopListening()
         speechManager.stopSpeaking()
         cameraManager.stop()
@@ -304,11 +333,22 @@ class SessionViewModel: ObservableObject {
 
         speechManager.onSpeechPause = { [weak self] text in
             Task { @MainActor in
-                await self?.handleUserSpeech(text)
+                await self?.handleVoiceInput(text)
+            }
+        }
+
+        // Keep the mic alive: recognition can stop by itself (timeouts, audio route changes)
+        speechManager.onRecognitionStopped = { [weak self] in
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                guard let self, self.isConnected, !self.isProcessing,
+                      !self.speechManager.isSpeaking, !self.speechManager.isListening else { return }
+                self.startListening()
             }
         }
 
         speechManager.setPauseThreshold(config.speechPauseThreshold)
+        speechManager.setAppleVoice(identifier: config.appleVoiceIdentifier, rate: config.speechRate)
 
         NotificationCenter.default.publisher(for: .audioInterruptionBegan)
             .sink { [weak self] _ in
@@ -371,7 +411,9 @@ class SessionViewModel: ObservableObject {
         } else {
             // Gateway mode: REST fallback
             do {
-                let response = try await bridge.chatREST(text: fullText, images: image.map { [$0] } ?? [])
+                let response = try await bridge.chatREST(text: fullText,
+                                                         images: image.map { [$0] } ?? [],
+                                                         think: config.thinkingEnabled)
                 transcript.append(TranscriptMessage(
                     role: .assistant,
                     text: response.text,
@@ -383,8 +425,10 @@ class SessionViewModel: ObservableObject {
             } catch {
                 errorMessage = error.localizedDescription
                 state = .idle
+                resumeListening()
             }
             isProcessing = false
+            scheduleAutoSleep()
         }
     }
 
@@ -405,5 +449,164 @@ class SessionViewModel: ObservableObject {
         transcript.removeAll()
         bridge.resetConversation()
         errorMessage = nil
+    }
+
+    // MARK: - Wake word ("Jawvis"), sleep, and thinking commands
+    //
+    //  "Jawvis, what am I looking at?"          -> answers
+    //  "Jawvis"  ...  "what is this?"           -> bare wake word, then the next sentence is the request
+    //  "Jawvis, go to sleep"                    -> pauses the camera; only listens for "Jawvis"
+    //  "Jawvis, wake up" / "Jawvis, <request>"  -> wakes (restarts the camera) and answers
+    //  "Jawvis, enable thinking, <request>"     -> turns thinking on (stays on), then answers
+    //  "Jawvis, disable thinking, <request>"    -> turns thinking off, then answers
+    //
+    // Speech recognition usually hears "Jawvis" as "Jarvis", so close matches are accepted.
+
+    private static let wakeVariants: [[String]] = [
+        ["jawvis"], ["jarvis"], ["javis"], ["jervis"], ["jarvus"], ["jarvas"], ["jarvis's"],
+        ["java's"], ["javas"], ["java", "is"], ["jaw", "vis"], ["jaws"], ["jarbis"],
+    ]
+    private static let sleepPhrases = [["go", "to", "sleep"], ["go", "sleep"], ["sleep"],
+                                       ["good", "night"], ["goodnight"], ["sleep", "mode"]]
+    private static let wakePhrases = [["wake", "up"]]
+    private static let thinkOnPhrases = [["enable", "thinking"], ["turn", "on", "thinking"],
+                                         ["thinking", "on"], ["think", "harder"], ["enable", "think"]]
+    private static let thinkOffPhrases = [["disable", "thinking"], ["turn", "off", "thinking"],
+                                          ["thinking", "off"], ["stop", "thinking"], ["disable", "think"]]
+    private static let fillerWords: Set<String> = ["and", "then", "also", "please", "okay", "ok", "so"]
+
+    /// Lower-case a word and strip punctuation around it ("Jarvis," -> "jarvis").
+    private static func norm(_ word: Substring) -> String {
+        let straight = word.lowercased().replacingOccurrences(of: "\u{2019}", with: "'")
+        let edges = CharacterSet.punctuationCharacters.union(.symbols).subtracting(CharacterSet(charactersIn: "'"))
+        return straight.trimmingCharacters(in: edges).trimmingCharacters(in: CharacterSet(charactersIn: "'"))
+    }
+
+    /// If `words` starts (within the first few words) with one of `phrases`, returns the words after it.
+    private static func strip(_ phrases: [[String]], from words: [Substring], within lookahead: Int = 0) -> [Substring]? {
+        let normalized = words.map(norm)
+        for start in 0...min(lookahead, max(words.count - 1, 0)) {
+            for phrase in phrases where start + phrase.count <= words.count {
+                if Array(normalized[start..<(start + phrase.count)]) == phrase {
+                    return Array(words[(start + phrase.count)...])
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func dropFillers(_ words: [Substring]) -> [Substring] {
+        var w = words
+        while let first = w.first, fillerWords.contains(norm(first)) || norm(first).isEmpty { w.removeFirst() }
+        return w
+    }
+
+    private func handleVoiceInput(_ text: String) async {
+        // Wake word turned off in Settings: behave like the original app
+        guard config.wakeWordEnabled else {
+            if isAsleep { await wakeUp() }
+            await handleUserSpeech(text)
+            return
+        }
+
+        var words = text.split(whereSeparator: { $0.isWhitespace })
+
+        if let afterWake = Self.strip(Self.wakeVariants, from: words, within: 3) {
+            words = Self.dropFillers(afterWake)
+            awaitingRequest = false
+        } else if awaitingRequest && !isAsleep {
+            awaitingRequest = false            // follow-up right after a bare "Jawvis"
+        } else {
+            resumeListening()                  // not talking to Jawvis: ignore
+            return
+        }
+
+        // Sleep
+        if Self.strip(Self.sleepPhrases, from: words) != nil {
+            goToSleep(announce: true)
+            return
+        }
+
+        // Wake + thinking toggles
+        var acknowledgements: [String] = []
+        if let rest = Self.strip(Self.wakePhrases, from: words) { words = Self.dropFillers(rest) }
+        if let rest = Self.strip(Self.thinkOnPhrases, from: words) {
+            config.thinkingEnabled = true
+            acknowledgements.append("Thinking enabled.")
+            words = Self.dropFillers(rest)
+        } else if let rest = Self.strip(Self.thinkOffPhrases, from: words) {
+            config.thinkingEnabled = false
+            acknowledgements.append("Thinking disabled.")
+            words = Self.dropFillers(rest)
+        }
+
+        let wasAsleep = isAsleep
+        if wasAsleep { await wakeUp() }
+
+        let request = words.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        if request.isEmpty {
+            if !acknowledgements.isEmpty {
+                say(acknowledgements.joined(separator: " "))
+            } else {
+                awaitingRequest = true
+                say(wasAsleep ? "I'm awake." : "Yes?")
+            }
+            scheduleAutoSleep()
+            return
+        }
+
+        await handleUserSpeech(request)
+    }
+
+    /// Speak a short reply, then go back to listening.
+    private func say(_ text: String) {
+        transcript.append(TranscriptMessage(role: .assistant, text: text))
+        state = .speaking
+        speechManager.speak(text)
+        observeSpeechCompletion()
+    }
+
+    private func resumeListening() {
+        guard isConnected else { return }
+        startListening()
+    }
+
+    func goToSleep(announce: Bool) {
+        autoSleepTask?.cancel()
+        awaitingRequest = false
+        isAsleep = true
+        cameraManager.stop()
+        rayBanManager.stop()
+        print("[Session] Asleep — camera paused, listening only for the wake word")
+        if announce { say("Going to sleep.") } else { resumeListening() }
+    }
+
+    /// Restart the camera and wait (up to ~20s) for the first frame so the question includes a picture.
+    func wakeUp() async {
+        guard isAsleep else { return }
+        isAsleep = false
+        print("[Session] Waking up — restarting camera")
+        startActiveFrameSource()
+
+        let deadline = Date().addingTimeInterval(activeFrameSource == .rayBan ? 20 : 4)
+        while Date() < deadline {
+            let frame: Data? = (activeFrameSource == .rayBan) ? rayBanManager.consumeFrame() : cameraManager.consumeFrame()
+            if frame != nil { break }
+            try? await Task.sleep(nanoseconds: 500_000_000)
+        }
+        scheduleAutoSleep()
+    }
+
+    /// Pause the camera after the configured idle time (0 = never).
+    func scheduleAutoSleep() {
+        autoSleepTask?.cancel()
+        let minutes = config.autoSleepMinutes
+        guard minutes > 0, isConnected, !isAsleep else { return }
+        autoSleepTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(minutes) * 60 * 1_000_000_000)
+            guard let self, !Task.isCancelled, !self.isAsleep,
+                  !self.isProcessing, !self.speechManager.isSpeaking else { return }
+            self.goToSleep(announce: false)
+        }
     }
 }

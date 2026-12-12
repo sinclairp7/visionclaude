@@ -1,4 +1,5 @@
 import SwiftUI
+import AVFoundation
 
 struct SettingsView: View {
     @Binding var config: ClaudeConfig
@@ -14,6 +15,8 @@ struct SettingsView: View {
     @State private var isTesting = false
     @State private var showRayBanInstructions = false
     @State private var showAddCustomMode = false
+    @State private var previewSynth = AVSpeechSynthesizer()
+    private let appleVoices = SpeechManager.availableAppleVoices()
 
     // Anthropic brand accent
     private let accentColor = Color(red: 232/255, green: 123/255, blue: 53/255)
@@ -36,8 +39,14 @@ struct SettingsView: View {
                 // -- Meta Ray-Ban Glasses --
                 rayBanSection
 
+                // -- Jawvis: wake word, sleep, thinking --
+                assistantSection
+
                 // -- Voice & Speech --
                 voiceSection
+
+                // -- Apple voice --
+                appleVoiceSection
 
                 // -- ElevenLabs --
                 elevenLabsSection
@@ -446,6 +455,107 @@ struct SettingsView: View {
             } else {
                 Text("Pair your Meta Ray-Ban smart glasses to use their camera as a live video source.")
             }
+        }
+    }
+
+    // MARK: - Assistant Section (wake word, auto-sleep, thinking)
+
+    private var assistantSection: some View {
+        Section {
+            Toggle(isOn: $config.wakeWordEnabled) {
+                HStack(spacing: 14) {
+                    settingIcon("ear", color: .orange)
+                    Text("Require \"Jawvis\"")
+                }
+            }
+
+            Stepper(value: $config.autoSleepMinutes, in: 0...30) {
+                HStack(spacing: 14) {
+                    settingIcon("moon.zzz.fill", color: .indigo)
+                    Text("Auto-sleep")
+                    Spacer()
+                    Text(config.autoSleepMinutes == 0 ? "Never" : "\(config.autoSleepMinutes) min")
+                        .font(.subheadline.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Toggle(isOn: $config.thinkingEnabled) {
+                HStack(spacing: 14) {
+                    settingIcon("brain", color: .pink)
+                    Text("Thinking")
+                }
+            }
+        } header: {
+            Label("Jawvis", systemImage: "sparkles")
+                .textCase(nil)
+                .font(.subheadline.weight(.semibold))
+        } footer: {
+            Text("Start each request with \"Jawvis\". Say \"Jawvis, go to sleep\" to pause the camera and \"Jawvis, wake up\" to resume. \"Jawvis, enable thinking\" makes answers slower but more careful; \"disable thinking\" turns it off. Auto-sleep pauses the camera after that many idle minutes.")
+        }
+    }
+
+    // MARK: - Apple Voice Section
+
+    private var appleVoiceSection: some View {
+        Section {
+            Picker(selection: $config.appleVoiceIdentifier) {
+                Text("Automatic (best US English)").tag("")
+                ForEach(appleVoices, id: \.identifier) { voice in
+                    Text("\(voice.name) · \(voice.language)\(qualityLabel(voice))").tag(voice.identifier)
+                }
+            } label: {
+                HStack(spacing: 14) {
+                    settingIcon("person.wave.2.fill", color: .teal)
+                    Text("Voice")
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 14) {
+                    settingIcon("speedometer", color: .teal)
+                    Text("Speaking Rate")
+                    Spacer()
+                    Text("\(config.speechRate, specifier: "%.2f")")
+                        .font(.subheadline.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                Slider(value: $config.speechRate, in: 0.35...0.6, step: 0.05)
+                    .tint(accentColor)
+            }
+
+            Button {
+                previewSynth.stopSpeaking(at: .immediate)
+                let utterance = AVSpeechUtterance(string: "Hello. I'm Jawvis. What are we looking at today?")
+                utterance.rate = Float(config.speechRate)
+                if !config.appleVoiceIdentifier.isEmpty {
+                    utterance.voice = AVSpeechSynthesisVoice(identifier: config.appleVoiceIdentifier)
+                } else {
+                    utterance.voice = AVSpeechSynthesisVoice.speechVoices()
+                        .filter { $0.language == "en-US" }
+                        .max(by: { $0.quality.rawValue < $1.quality.rawValue })
+                }
+                previewSynth.speak(utterance)
+            } label: {
+                HStack(spacing: 14) {
+                    settingIcon("play.circle.fill", color: .teal)
+                    Text("Preview Voice")
+                }
+            }
+        } header: {
+            Label("Apple Voice", systemImage: "speaker.wave.2")
+                .textCase(nil)
+                .font(.subheadline.weight(.semibold))
+        } footer: {
+            Text("Used when no ElevenLabs key is set. For more natural voices, download Enhanced or Premium voices in iOS Settings > Accessibility > Spoken Content > Voices > English, then reopen this screen.")
+        }
+    }
+
+    private func qualityLabel(_ voice: AVSpeechSynthesisVoice) -> String {
+        switch voice.quality {
+        case .premium: return " · Premium"
+        case .enhanced: return " · Enhanced"
+        default: return ""
         }
     }
 
