@@ -140,6 +140,9 @@ class SpeechManager: NSObject, ObservableObject {
 
     // Fallback TTS — Apple (if no ElevenLabs key)
     private let appleSynthesizer = AVSpeechSynthesizer()
+    /// Backup for the synthesizer's "finished" callback, which doesn't always arrive
+    /// (e.g. over Bluetooth glasses audio). Without it the app stays stuck in "Speaking".
+    private var speechWatchdog: Task<Void, Never>?
 
     // Pause detection
     private var silenceTimer: Timer?
@@ -299,6 +302,8 @@ class SpeechManager: NSObject, ObservableObject {
     }
 
     func stopSpeaking() {
+        speechWatchdog?.cancel()
+        speechWatchdog = nil
         AudioDataPlayer.shared.stop()
         appleSynthesizer.stopSpeaking(at: .immediate)
         isSpeaking = false
@@ -389,6 +394,37 @@ class SpeechManager: NSObject, ObservableObject {
         }
 
         appleSynthesizer.speak(utterance)
+        startSpeechWatchdog()
+    }
+
+    /// Watches the synthesizer directly: once it has started and then stopped talking,
+    /// mark speech as finished even if the delegate callback never fired.
+    private func startSpeechWatchdog() {
+        speechWatchdog?.cancel()
+        speechWatchdog = Task { @MainActor [weak self] in
+            // 1. Wait (up to 5s) for speech to actually begin — voices can take a moment to load
+            let startDeadline = Date().addingTimeInterval(5)
+            var started = false
+            while !Task.isCancelled && Date() < startDeadline {
+                guard let self else { return }
+                if self.appleSynthesizer.isSpeaking { started = true; break }
+                try? await Task.sleep(nanoseconds: 100_000_000)
+            }
+
+            // 2. Wait for it to stop (cap at 3 minutes for very long answers)
+            let endDeadline = Date().addingTimeInterval(180)
+            while started && !Task.isCancelled && Date() < endDeadline {
+                guard let self else { return }
+                if !self.appleSynthesizer.isSpeaking { break }
+                try? await Task.sleep(nanoseconds: 250_000_000)
+            }
+
+            // 3. If nothing else has marked speech finished, do it now
+            guard let self, !Task.isCancelled, self.isSpeaking else { return }
+            print("[Speech] Watchdog: speech ended without a callback — resuming listening")
+            self.isSpeaking = false
+            self.onSpeechFinished?()
+        }
     }
 
     func setPauseThreshold(_ threshold: TimeInterval) {
@@ -401,6 +437,8 @@ class SpeechManager: NSObject, ObservableObject {
 extension SpeechManager: AVSpeechSynthesizerDelegate {
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
         Task { @MainActor in
+            self.speechWatchdog?.cancel()
+            guard self.isSpeaking else { return }   // watchdog already handled it
             self.isSpeaking = false
             self.onSpeechFinished?()
         }
