@@ -210,6 +210,7 @@ class SessionViewModel: ObservableObject {
         if let health = try? await bridge.checkHealth(),
            health.status == "ok", health.mode != "channel", health.uptime != nil {
             print("[Session] Gateway server detected — using REST mode")
+            bridge.stopWebSocket()          // stop any leftover WebSocket retries from an earlier attempt
             bridge.mode = .gateway
             bridge.isConnected = true
             bridge.onStatus?("connected")   // same setup as a channel connect: audio, camera/glasses, idle state
