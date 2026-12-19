@@ -44,7 +44,21 @@ class ClaudeBridge: NSObject, ObservableObject, URLSessionWebSocketDelegate {
     func connectWebSocket() {
         isManualDisconnect = false
         reconnectAttempts = 0
+        openWebSocket()
+    }
 
+    /// Stop any WebSocket activity (used when talking to the Windows gateway, which uses REST).
+    /// Unlike disconnect(), this does not mark the session as disconnected.
+    func stopWebSocket() {
+        isManualDisconnect = true
+        reconnectAttempts = 0
+        pingTimer?.invalidate()
+        pingTimer = nil
+        webSocket?.cancel(with: .goingAway, reason: nil)
+        webSocket = nil
+    }
+
+    private func openWebSocket() {
         let wsURL = config.wsURL
         print("[Bridge] Connecting WebSocket to \(wsURL)")
 
@@ -89,6 +103,8 @@ class ClaudeBridge: NSObject, ObservableObject, URLSessionWebSocketDelegate {
             case .failure(let error):
                 print("[Bridge] WebSocket receive error: \(error)")
                 DispatchQueue.main.async {
+                    // In gateway (REST) mode a dead WebSocket must not mark the session disconnected
+                    guard self.mode == .channel, !self.isManualDisconnect else { return }
                     self.isConnected = false
                     self.attemptReconnect()
                 }
@@ -241,7 +257,7 @@ class ClaudeBridge: NSObject, ObservableObject, URLSessionWebSocketDelegate {
     // MARK: - Reconnection
 
     private func attemptReconnect() {
-        guard !isManualDisconnect, reconnectAttempts < maxReconnectAttempts else {
+        guard mode == .channel, !isManualDisconnect, reconnectAttempts < maxReconnectAttempts else {
             print("[Bridge] Giving up reconnection after \(reconnectAttempts) attempts")
             return
         }
@@ -249,7 +265,8 @@ class ClaudeBridge: NSObject, ObservableObject, URLSessionWebSocketDelegate {
         let delay = min(Double(reconnectAttempts) * 2.0, 10.0)
         print("[Bridge] Reconnecting in \(delay)s (attempt \(reconnectAttempts))")
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-            self?.connectWebSocket()
+            guard let self, self.mode == .channel, !self.isManualDisconnect else { return }
+            self.openWebSocket()   // keeps the attempt count (connectWebSocket would reset it and retry forever)
         }
     }
 
@@ -273,8 +290,9 @@ class ClaudeBridge: NSObject, ObservableObject, URLSessionWebSocketDelegate {
     func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didCloseWith closeCode: URLSessionWebSocketTask.CloseCode, reason: Data?) {
         print("[Bridge] WebSocket closed: \(closeCode)")
         DispatchQueue.main.async { [weak self] in
-            self?.isConnected = false
-            self?.attemptReconnect()
+            guard let self, self.mode == .channel, !self.isManualDisconnect else { return }
+            self.isConnected = false
+            self.attemptReconnect()
         }
     }
 
